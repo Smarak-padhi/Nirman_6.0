@@ -10,7 +10,8 @@ import type {
   EngineHealth,
   ExportReportOptions,
   ExportReportResult,
-  PacketDescriptor
+  PacketDescriptor,
+  ReplaceWorkflowDocumentOptions
 } from "./shared/types.ts";
 
 const desktopBridge: DocuReadyBridge = Object.freeze({
@@ -43,6 +44,22 @@ const desktopBridge: DocuReadyBridge = Object.freeze({
 
   async executeWorkflowScheme(appId: string) {
     return await ipcRenderer.invoke("workflow:execute", appId);
+  },
+
+  async replaceWorkflowDocument(options: ReplaceWorkflowDocumentOptions) {
+    if (!options || typeof options !== "object" || Array.isArray(options)) {
+      throw new Error("replaceWorkflowDocument requires an options object.");
+    }
+    if (typeof options.appId !== "string" || !options.appId.trim()) {
+      throw new Error("replaceWorkflowDocument requires a valid appId.");
+    }
+    if (typeof options.documentId !== "string" || !options.documentId.trim()) {
+      throw new Error("replaceWorkflowDocument requires a valid documentId.");
+    }
+    if (options.reaudit !== undefined && typeof options.reaudit !== "boolean") {
+      throw new Error("replaceWorkflowDocument reaudit must be a boolean.");
+    }
+    return await ipcRenderer.invoke("workflow:replace-document", options);
   },
 
   async getWorkflowSession(appId: string) {

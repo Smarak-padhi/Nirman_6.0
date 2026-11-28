@@ -268,6 +268,38 @@ export interface UploadResult {
   rejected: RejectedFileInfo[];
 }
 
+export type DocumentLifecycleState = "ACTIVE" | "SUPERSEDED";
+
+export interface DocumentVersionRecord {
+  doc_id: string;
+  file_name: string;
+  stored_name: string;
+  slot_id?: string | null;
+  requested_slot_id?: string | null;
+  assigned_slot_id?: string | null;
+  slot_assignment_status?: string | null;
+  version: number;
+  state: DocumentLifecycleState;
+  sha256: string;
+  size_bytes: number;
+  staged_at: string;
+  superseded_at?: string | null;
+  replaces_doc_id?: string | null;
+  replaced_by_doc_id?: string | null;
+  archived_path?: string | null;
+}
+
+export interface ReplacementEvent {
+  event_id: string;
+  slot_id?: string | null;
+  replaced_doc_id: string;
+  replacement_doc_id: string;
+  replaced_file_name: string;
+  replacement_file_name: string;
+  timestamp: string;
+  reaudited: boolean;
+}
+
 export interface ApplicantSessionState {
   app_id: string;
   scheme_id: string;
@@ -275,9 +307,20 @@ export interface ApplicantSessionState {
   stage: WorkflowStage;
   scheme_metadata: SchemeMetadata;
   staged_documents: string[];
+  documents?: DocumentVersionRecord[];
+  replacement_history?: ReplacementEvent[];
   slot_statuses: SlotStatusSummary[];
   audit_result?: RedactedAuditResult | null;
+  audit_stale?: boolean;
   last_error?: string | null;
+}
+
+export interface ReplaceWorkflowDocumentOptions {
+  appId: string;
+  documentId: string;
+  targetDocId?: string;
+  slotId?: string;
+  reaudit?: boolean;
 }
 
 export interface WorkflowUploadResponse {
@@ -295,6 +338,7 @@ export interface DocuReadyBridge {
   addWorkflowDocuments(appId: string, documentIds: string[]): Promise<WorkflowUploadResponse>;
   validateWorkflowDocuments(appId: string): Promise<ApplicantSessionState>;
   executeWorkflowScheme(appId: string): Promise<ApplicantSessionState>;
+  replaceWorkflowDocument(options: ReplaceWorkflowDocumentOptions): Promise<ApplicantSessionState>;
   getWorkflowSession(appId: string): Promise<ApplicantSessionState>;
   selectDocuments(): Promise<DocumentDescriptor[]>;
   createPacket(options: CreatePacketOptions): Promise<PacketDescriptor>;

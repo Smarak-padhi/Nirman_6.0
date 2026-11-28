@@ -326,3 +326,70 @@ def test_collision_safe_replacement_does_not_overwrite_unrelated_active_doc(tmp_
     stored_names = [d.stored_name for d in active_docs]
     assert len(stored_names) == len(set(stored_names)) == 6
     assert "income_cert.pdf" in stored_names
+    replaced = next(d for d in active_docs if d.requested_slot_id == "marksheet")
+    assert replaced.stored_name.startswith(f"{replaced.doc_id}_")
+    assert replaced.assigned_slot_id == "marksheet"
+    assert replaced.slot_assignment_status == "MATCHED"
+
+
+def test_missing_original_active_file_rejects_without_mutating_session(tmp_path: Path):
+    mgr, before = _start_and_execute_dob_conflict(tmp_path)
+    ws_dir = mgr.base_workspace / before.app_id
+    active_marksheet = next(
+        d for d in before.documents if d.slot_id == "marksheet" and d.state == DocumentLifecycleState.ACTIVE
+    )
+    (ws_dir / active_marksheet.stored_name).unlink()
+
+    with pytest.raises(ValueError, match="missing from the session workspace"):
+        mgr.replace_document(
+            app_id=before.app_id,
+            target_doc_id=active_marksheet.doc_id,
+            new_file_path=str(_PKT_CLEAN / "marksheet.pdf"),
+            reaudit=True,
+        )
+
+    after = mgr.get_session(before.app_id)
+    assert after.model_dump(mode="json") == before.model_dump(mode="json")
+    superseded_dir = ws_dir / ".superseded"
+    assert not superseded_dir.exists() or list(superseded_dir.iterdir()) == []
+
+
+def test_slot_identity_noncanonical_filename_and_inconsistent_content_reconciliation(tmp_path: Path):
+    mgr, s0 = _start_and_execute_dob_conflict(tmp_path)
+
+    # 1. Noncanonical filename with matching content -> engine agrees with intended slot
+    noncanonical = tmp_path / "scanned_upload_final.pdf"
+    shutil.copy(_PKT_CLEAN / "marksheet.pdf", noncanonical)
+    s1 = mgr.replace_document(
+        app_id=s0.app_id,
+        slot_id="marksheet",
+        new_file_path=str(noncanonical),
+        reaudit=True,
+    )
+    active_v2 = next(
+        d for d in s1.documents if d.requested_slot_id == "marksheet" and d.state == DocumentLifecycleState.ACTIVE
+    )
+    assert active_v2.stored_name == "scanned_upload_final.pdf"
+    assert active_v2.assigned_slot_id == "marksheet"
+    assert active_v2.slot_id == "marksheet"
+    assert active_v2.slot_assignment_status == "MATCHED"
+
+    # 2. Replacement whose content is inconsistent with selected slot (income_cert content in marksheet slot)
+    wrong_content = tmp_path / "wrong_content_for_marksheet.pdf"
+    shutil.copy(_PKT_CLEAN / "income_cert.pdf", wrong_content)
+    s2 = mgr.replace_document(
+        app_id=s1.app_id,
+        slot_id="marksheet",
+        new_file_path=str(wrong_content),
+        reaudit=True,
+    )
+    active_v3 = next(
+        d for d in s2.documents if d.doc_id != active_v2.doc_id and d.replaces_doc_id == active_v2.doc_id
+    )
+    assert active_v3.requested_slot_id == "marksheet"
+    assert active_v3.assigned_slot_id != "marksheet"
+    assert active_v3.slot_id != "marksheet"
+    assert active_v3.slot_assignment_status in ("DISAGREES", "UNRESOLVED")
+    assert s2.stage == WorkflowStage.REVIEW_REQUIRED
+    by_slot = {s.slot_id: s for s in s2.slot_statuses}
+    assert by_slot["marksheet"].state == SlotState.MISSING

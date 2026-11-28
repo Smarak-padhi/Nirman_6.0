@@ -91,6 +91,9 @@ class DocumentVersionRecord(BaseModel):
     file_name: str
     stored_name: str
     slot_id: Optional[str] = None
+    requested_slot_id: Optional[str] = None
+    assigned_slot_id: Optional[str] = None
+    slot_assignment_status: Optional[str] = None
     version: int = 1
     state: DocumentLifecycleState = DocumentLifecycleState.ACTIVE
     sha256: str
@@ -245,18 +248,53 @@ def _infer_slot_id(file_name: str, scheme_metadata: SchemeMetadata) -> Optional[
     return None
 
 
-def _sync_slot_bindings_from_audit(rec: _SessionRecord, audit_res: Any) -> None:
-    active_by_name = {
-        doc.stored_name: doc
-        for doc in rec.state.documents
-        if doc.state == DocumentLifecycleState.ACTIVE
-    }
+def _sync_slot_bindings_from_audit(rec: _SessionRecord, audit_res: Any) -> bool:
+    """Reconcile DocumentVersionRecord slot assignments against actual engine slot_statuses.
+
+    Returns True if any active document's requested slot disagrees with or is unresolved
+    by the engine's actual slot assignment.
+    """
+    assigned_map: Dict[str, tuple[str, SlotState]] = {}
     for slot_status in getattr(audit_res, "slot_statuses", []) or []:
         assigned = getattr(slot_status, "assigned_document", None)
-        if assigned and assigned in active_by_name:
-            doc = active_by_name[assigned]
-            if doc.slot_id is None:
-                doc.slot_id = slot_status.slot_id
+        if assigned:
+            assigned_map[assigned] = (slot_status.slot_id, slot_status.state)
+        for dup_name in getattr(slot_status, "duplicate_documents", []) or []:
+            if dup_name not in assigned_map:
+                assigned_map[dup_name] = (slot_status.slot_id, slot_status.state)
+
+    has_unresolved_or_disagreement = False
+    for doc in rec.state.documents:
+        if doc.state != DocumentLifecycleState.ACTIVE:
+            continue
+        match = assigned_map.get(doc.stored_name)
+        if match is not None:
+            actual_slot_id, actual_state = match
+            doc.assigned_slot_id = actual_slot_id
+            doc.slot_id = actual_slot_id
+            if doc.requested_slot_id is not None:
+                if actual_slot_id == doc.requested_slot_id and actual_state == SlotState.VALID:
+                    doc.slot_assignment_status = "MATCHED"
+                elif actual_slot_id != doc.requested_slot_id:
+                    doc.slot_assignment_status = "DISAGREES"
+                    has_unresolved_or_disagreement = True
+                else:
+                    doc.slot_assignment_status = "UNRESOLVED"
+                    has_unresolved_or_disagreement = True
+            else:
+                doc.slot_assignment_status = (
+                    "MATCHED" if actual_state == SlotState.VALID else "UNRESOLVED"
+                )
+        else:
+            doc.assigned_slot_id = None
+            if doc.requested_slot_id is not None:
+                doc.slot_id = None
+                doc.slot_assignment_status = "UNRESOLVED"
+                has_unresolved_or_disagreement = True
+            else:
+                doc.slot_assignment_status = "UNRESOLVED"
+
+    return has_unresolved_or_disagreement
 
 
 def _refresh_staged_documents(rec: _SessionRecord) -> None:
@@ -431,8 +469,10 @@ class ApplicantWorkflowManager:
             raise
 
         rec.state.slot_statuses = list(audit_res.slot_statuses)
-        _sync_slot_bindings_from_audit(rec, audit_res)
-        needs_review = any(s.needs_review or s.action_required for s in audit_res.slot_statuses)
+        has_slot_mismatch = _sync_slot_bindings_from_audit(rec, audit_res)
+        needs_review = has_slot_mismatch or any(
+            s.needs_review or s.action_required for s in audit_res.slot_statuses
+        )
         rec.state.stage = WorkflowStage.REVIEW_REQUIRED if needs_review else WorkflowStage.VALIDATED
         rec.state.last_error = None
         return rec.state.model_copy(deep=True)
@@ -459,10 +499,14 @@ class ApplicantWorkflowManager:
         rec.state.audit_result = public_dict
         rec.state.slot_statuses = list(audit_res.slot_statuses)
         rec.state.audit_stale = False
-        _sync_slot_bindings_from_audit(rec, audit_res)
-        has_review = audit_res.overall_status != Readiness.NO_ISSUES_FOUND or any(
-            f.resolved_status in (Status.REVIEW, Status.FAIL, Status.MISSING)
-            for f in audit_res.findings
+        has_slot_mismatch = _sync_slot_bindings_from_audit(rec, audit_res)
+        has_review = (
+            has_slot_mismatch
+            or audit_res.overall_status != Readiness.NO_ISSUES_FOUND
+            or any(
+                f.resolved_status in (Status.REVIEW, Status.FAIL, Status.MISSING)
+                for f in audit_res.findings
+            )
         )
         rec.state.stage = WorkflowStage.REVIEW_REQUIRED if has_review else WorkflowStage.RESULTS_AVAILABLE
         rec.state.last_error = None
@@ -561,6 +605,10 @@ class ApplicantWorkflowManager:
         superseded_dir = rec.workspace_dir / ".superseded"
         superseded_dir.mkdir(parents=True, exist_ok=True)
         old_active_path = rec.workspace_dir / target_doc.stored_name
+        if not old_active_path.is_file():
+            raise ValueError(
+                f"Original active file '{target_doc.stored_name}' is missing from the session workspace and cannot be archived."
+            )
         archived_rel = f".superseded/{target_doc.doc_id}_{target_doc.file_name}"
         archived_abs = rec.workspace_dir / archived_rel
         new_active_path = rec.workspace_dir / new_stored_name
@@ -571,9 +619,8 @@ class ApplicantWorkflowManager:
 
             moved_old = False
             try:
-                if old_active_path.exists():
-                    shutil.move(str(old_active_path), str(archived_abs))
-                    moved_old = True
+                shutil.move(str(old_active_path), str(archived_abs))
+                moved_old = True
                 shutil.move(str(temp_staged), str(new_active_path))
             except Exception:
                 if moved_old and archived_abs.exists() and not old_active_path.exists():
@@ -584,8 +631,9 @@ class ApplicantWorkflowManager:
                 temp_staged.unlink(missing_ok=True)
 
         now_iso = datetime.now(timezone.utc).isoformat()
-        effective_slot_id = (
+        requested_slot_id = (
             slot_id
+            or target_doc.requested_slot_id
             or target_doc.slot_id
             or _infer_slot_id(resolved_src.name, rec.state.scheme_metadata)
         )
@@ -599,7 +647,10 @@ class ApplicantWorkflowManager:
             doc_id=new_doc_id,
             file_name=resolved_src.name,
             stored_name=new_stored_name,
-            slot_id=effective_slot_id,
+            slot_id=requested_slot_id,
+            requested_slot_id=requested_slot_id,
+            assigned_slot_id=None,
+            slot_assignment_status="PENDING",
             version=target_doc.version + 1,
             state=DocumentLifecycleState.ACTIVE,
             sha256=file_hash,
@@ -619,7 +670,7 @@ class ApplicantWorkflowManager:
 
         event = ReplacementEvent(
             event_id=f"rep-{uuid.uuid4().hex[:12]}",
-            slot_id=effective_slot_id,
+            slot_id=requested_slot_id,
             replaced_doc_id=target_doc.doc_id,
             replacement_doc_id=new_doc.doc_id,
             replaced_file_name=target_doc.file_name,
@@ -648,10 +699,14 @@ class ApplicantWorkflowManager:
         rec.state.slot_statuses = list(audit_res.slot_statuses)
         rec.state.audit_stale = False
         event.reaudited = True
-        _sync_slot_bindings_from_audit(rec, audit_res)
-        has_review = audit_res.overall_status != Readiness.NO_ISSUES_FOUND or any(
-            f.resolved_status in (Status.REVIEW, Status.FAIL, Status.MISSING)
-            for f in audit_res.findings
+        has_slot_mismatch = _sync_slot_bindings_from_audit(rec, audit_res)
+        has_review = (
+            has_slot_mismatch
+            or audit_res.overall_status != Readiness.NO_ISSUES_FOUND
+            or any(
+                f.resolved_status in (Status.REVIEW, Status.FAIL, Status.MISSING)
+                for f in audit_res.findings
+            )
         )
         rec.state.stage = WorkflowStage.REVIEW_REQUIRED if has_review else WorkflowStage.RESULTS_AVAILABLE
         rec.state.last_error = None

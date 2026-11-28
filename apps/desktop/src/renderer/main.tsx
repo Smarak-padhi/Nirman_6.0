@@ -16,6 +16,7 @@ import type {
   WorkflowStage
 } from "../shared/types.ts";
 import { DocumentNav } from "./components/DocumentNav.tsx";
+import { DocumentReplacementPanel } from "./components/DocumentReplacementPanel.tsx";
 import { EvidenceViewer } from "./components/EvidenceViewer.tsx";
 import { FindingPanel } from "./components/FindingPanel.tsx";
 import "./styles.css";
@@ -44,6 +45,14 @@ function App(): React.JSX.Element {
   const [bytesCache, setBytesCache] = useState<Record<string, Uint8Array>>({});
   const [diagnosticReport, setDiagnosticReport] = useState<DiagnosticReport | null>(null);
   const [showDiagnosticsModal, setShowDiagnosticsModal] = useState<boolean>(false);
+
+  // A7 Phase 2: Document replacement state
+  const [replacementTargetDocId, setReplacementTargetDocId] = useState<string>("");
+  const [replacementCandidate, setReplacementCandidate] = useState<DocumentDescriptor | null>(null);
+  const [replacementReaudit, setReplacementReaudit] = useState<boolean>(true);
+  const [isReplacing, setIsReplacing] = useState<boolean>(false);
+  const [replacementStatus, setReplacementStatus] = useState<"idle" | "running" | "succeeded" | "failed">("idle");
+  const [replacementMessage, setReplacementMessage] = useState<string | null>(null);
 
   useEffect(() => {
     // Initial health check
@@ -330,6 +339,105 @@ function App(): React.JSX.Element {
     }
   };
 
+  useEffect(() => {
+    const activeDocs = (appSession?.documents || []).filter((d) => d.state === "ACTIVE");
+    if (activeDocs.length === 0) {
+      if (replacementTargetDocId) setReplacementTargetDocId("");
+      return;
+    }
+    if (!activeDocs.some((d) => d.doc_id === replacementTargetDocId)) {
+      setReplacementTargetDocId(activeDocs[0].doc_id);
+    }
+  }, [appSession, replacementTargetDocId]);
+
+  const handleChooseReplacementFile = async () => {
+    if (isReplacing || auditStatus === "running") return;
+    try {
+      setErrorMessage(null);
+      const selected = await window.docureadyDesktop.selectDocuments();
+      if (selected.length > 0) {
+        setReplacementCandidate(selected[0]);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleConfirmReplacement = async () => {
+    if (!appSession || !replacementCandidate || !replacementTargetDocId || isReplacing || auditStatus === "running") {
+      return;
+    }
+    const targetDoc = (appSession.documents || []).find((d) => d.doc_id === replacementTargetDocId);
+    if (!targetDoc || targetDoc.state !== "ACTIVE") {
+      setErrorMessage("Selected target document is no longer active.");
+      return;
+    }
+
+    setIsReplacing(true);
+    setReplacementStatus("running");
+    setReplacementMessage(null);
+    setErrorMessage(null);
+    setExportMessage(null);
+    if (replacementReaudit) {
+      setAuditStatus("running");
+      setWorkflowStage("EXECUTING_SCHEME");
+    }
+
+    try {
+      const updated = await window.docureadyDesktop.replaceWorkflowDocument({
+        appId: appSession.app_id,
+        documentId: replacementCandidate.id,
+        targetDocId: replacementTargetDocId,
+        reaudit: replacementReaudit
+      });
+      setAppSession(updated);
+      setWorkflowStage(updated.stage);
+      setAuditResult(updated.audit_result ?? null);
+      setAuditStatus(updated.audit_result ? "completed" : "idle");
+      setSelectedRuleId(null);
+      setSelectedEvidenceId(null);
+
+      setDocuments((prev) => {
+        const filtered = prev.filter((d) => d.name !== targetDoc.file_name && d.id !== replacementCandidate.id);
+        return [...filtered, replacementCandidate];
+      });
+      setActiveDocumentId(replacementCandidate.id);
+      setReplacementCandidate(null);
+      setReplacementStatus("succeeded");
+      setReplacementMessage(
+        replacementReaudit
+          ? `Replaced '${targetDoc.file_name}' and completed re-audit.`
+          : `Replaced '${targetDoc.file_name}'. Re-audit required before relying on findings.`
+      );
+      if (updated.audit_result && updated.audit_result.findings.length > 0) {
+        handleSelectFinding(updated.audit_result.findings[0].rule_id);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setAuditResult(null);
+      setAuditStatus("failed");
+      setReplacementStatus("failed");
+      setReplacementMessage(msg);
+      if (msg.toLowerCase().includes("expired") || msg.toLowerCase().includes("not found")) {
+        setAppSession(null);
+        setWorkflowStage("NO_APPLICATION");
+      } else {
+        setWorkflowStage("RECOVERABLE_ERROR");
+        try {
+          const refreshed = await window.docureadyDesktop.getWorkflowSession(appSession.app_id);
+          setAppSession(refreshed);
+          setWorkflowStage(refreshed.stage);
+          setAuditResult(refreshed.audit_result ?? null);
+        } catch {
+          // Keep current session history visible if refresh fails
+        }
+      }
+      setErrorMessage(msg);
+    } finally {
+      setIsReplacing(false);
+    }
+  };
+
   const handleRefreshSession = async () => {
     try {
       setErrorMessage(null);
@@ -338,9 +446,7 @@ function App(): React.JSX.Element {
         : await window.docureadyDesktop.startApplication(schemeId, asOfDate);
       setAppSession(session);
       setWorkflowStage(session.stage);
-      if (session.audit_result) {
-        setAuditResult(session.audit_result);
-      }
+      setAuditResult(session.audit_result ?? null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.toLowerCase().includes("expired") || msg.toLowerCase().includes("not found")) {
@@ -736,6 +842,21 @@ function App(): React.JSX.Element {
         )}
 
         {/* Three-Panel Audit Workspace Layout */}
+        <DocumentReplacementPanel
+          session={appSession}
+          selectedTargetDocId={replacementTargetDocId}
+          onSelectTargetDocId={setReplacementTargetDocId}
+          candidateFile={replacementCandidate}
+          onChooseReplacementFile={handleChooseReplacementFile}
+          reaudit={replacementReaudit}
+          onToggleReaudit={setReplacementReaudit}
+          onConfirmReplacement={handleConfirmReplacement}
+          isReplacing={isReplacing}
+          isAuditing={auditStatus === "running"}
+          replacementStatus={replacementStatus}
+          statusMessage={replacementMessage}
+        />
+
         <div className="audit-workspace-layout">
           {/* Panel 1: Document Navigation (Left) */}
           <DocumentNav

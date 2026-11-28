@@ -119,6 +119,62 @@ export class IpcHandlerRegistry {
       return await this.sidecarManager.executeWorkflowScheme(appId.trim());
     });
 
+    ipcMain.handle("workflow:replace-document", async (event, options: unknown) => {
+      this.validateSender(event);
+      if (!options || typeof options !== "object" || Array.isArray(options)) {
+        throw new Error("Invalid workflow:replace-document options.");
+      }
+      const { appId, documentId, targetDocId, slotId, reaudit } = options as {
+        appId?: unknown;
+        documentId?: unknown;
+        targetDocId?: unknown;
+        slotId?: unknown;
+        reaudit?: unknown;
+      };
+      if (typeof appId !== "string" || !appId.trim()) {
+        throw new Error("Valid appId is required.");
+      }
+      const cleanAppId = this.workspaceManager.validateAppId(appId);
+
+      if (typeof documentId !== "string" || !documentId.trim() || !documentId.trim().startsWith("doc-")) {
+        throw new Error("Valid documentId is required.");
+      }
+      if (reaudit !== undefined && typeof reaudit !== "boolean") {
+        throw new Error("reaudit must be a boolean.");
+      }
+
+      const hasTargetDocId = targetDocId !== undefined;
+      const hasSlotId = slotId !== undefined;
+      if (hasTargetDocId === hasSlotId) {
+        throw new Error("Exactly one of targetDocId or slotId must be provided.");
+      }
+      let cleanTargetDocId: string | undefined;
+      if (hasTargetDocId) {
+        if (typeof targetDocId !== "string" || !targetDocId.trim() || targetDocId.trim().length > 128) {
+          throw new Error("Valid targetDocId is required.");
+        }
+        cleanTargetDocId = targetDocId.trim();
+      }
+      let cleanSlotId: string | undefined;
+      if (hasSlotId) {
+        if (typeof slotId !== "string" || !slotId.trim() || slotId.trim().length > 128 || !/^[a-zA-Z0-9._-]+$/.test(slotId.trim())) {
+          throw new Error("Valid slotId is required.");
+        }
+        cleanSlotId = slotId.trim();
+      }
+
+      const staged = await this.workspaceManager.stageWorkflowDocuments(cleanAppId, [documentId.trim()]);
+      try {
+        return await this.sidecarManager.replaceWorkflowDocument(cleanAppId, staged.stagedPaths[0], {
+          targetDocId: cleanTargetDocId,
+          slotId: cleanSlotId,
+          reaudit: reaudit === undefined ? true : reaudit
+        });
+      } finally {
+        await staged.cleanup();
+      }
+    });
+
     ipcMain.handle("workflow:get-session", async (event, appId: unknown) => {
       this.validateSender(event);
       if (typeof appId !== "string" || !appId.trim()) {
