@@ -1,4 +1,4 @@
-"""Applicant Workflow & Session Management for DocuReady 2.0 (Work Package A6).
+"""Applicant Workflow & Session Management for DocuReady 2.0 (Work Packages A6 & A7 Phase 1).
 
 Provides an explicit, backend-authoritative workflow state machine:
   NO_APPLICATION -> APPLICATION_INITIALIZED -> SCHEME_SELECTED
@@ -6,25 +6,27 @@ Provides an explicit, backend-authoritative workflow state machine:
   -> EXECUTING_SCHEME -> RESULTS_AVAILABLE / REVIEW_REQUIRED / RECOVERABLE_ERROR
 
 Uses existing scheme packs (packs/), PackExecutionEngine, and AuditPipeline.
-Does not implement A7 replacement-history or re-audit invalidation lifecycles.
+Includes A7 Phase 1 versioned document replacement, SUPERSEDED lifecycle tracking,
+stale-result invalidation, and re-audit execution.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import sys
 import tempfile
 import uuid
-from datetime import date
+from datetime import date, datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
-from docuready.domain.enums import Readiness, SlotState, Status
-from docuready.domain.models import DOC_TYPE_LABELS, SlotStatusSummary
+from docuready.domain.enums import DocumentLifecycleState, Readiness, SlotState, Status
+from docuready.domain.models import DOC_TYPE_LABELS, DocumentType, SlotStatusSummary
 from docuready.pipeline import AuditPipeline
 from docuready.report.redact import redact_audit_result_dict
 from docuready.rules.loader import load_pack
@@ -84,6 +86,33 @@ class UploadResult(BaseModel):
     rejected: List[RejectedFileInfo] = Field(default_factory=list)
 
 
+class DocumentVersionRecord(BaseModel):
+    doc_id: str
+    file_name: str
+    stored_name: str
+    slot_id: Optional[str] = None
+    version: int = 1
+    state: DocumentLifecycleState = DocumentLifecycleState.ACTIVE
+    sha256: str
+    size_bytes: int
+    staged_at: str
+    superseded_at: Optional[str] = None
+    replaces_doc_id: Optional[str] = None
+    replaced_by_doc_id: Optional[str] = None
+    archived_path: Optional[str] = None
+
+
+class ReplacementEvent(BaseModel):
+    event_id: str
+    slot_id: Optional[str] = None
+    replaced_doc_id: str
+    replacement_doc_id: str
+    replaced_file_name: str
+    replacement_file_name: str
+    timestamp: str
+    reaudited: bool = False
+
+
 class ApplicantSessionState(BaseModel):
     app_id: str
     scheme_id: str
@@ -91,8 +120,11 @@ class ApplicantSessionState(BaseModel):
     stage: WorkflowStage
     scheme_metadata: SchemeMetadata
     staged_documents: List[str] = Field(default_factory=list)
+    documents: List[DocumentVersionRecord] = Field(default_factory=list)
+    replacement_history: List[ReplacementEvent] = Field(default_factory=list)
     slot_statuses: List[SlotStatusSummary] = Field(default_factory=list)
     audit_result: Optional[Dict[str, Any]] = None
+    audit_stale: bool = False
     last_error: Optional[str] = None
 
 
@@ -168,6 +200,73 @@ class _SessionRecord:
         self.packs_root = packs_root
 
 
+_STEM_TO_DOC_TYPE: Dict[str, DocumentType] = {
+    "income_cert": DocumentType.INCOME_CERT,
+    "caste_cert": DocumentType.CASTE_CERT,
+    "residence_cert": DocumentType.RESIDENCE_CERT,
+    "marksheet": DocumentType.MARKSHEET,
+    "bank_passbook": DocumentType.BANK_PASSBOOK,
+    "application_form": DocumentType.APPLICATION_FORM,
+    "aadhaar": DocumentType.AADHAAR,
+}
+
+
+def _compute_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _has_valid_file_signature(path: Path) -> bool:
+    ext = path.suffix.lower()
+    with path.open("rb") as handle:
+        header = handle.read(16)
+    if ext == ".pdf":
+        return header.startswith(b"%PDF-")
+    if ext == ".png":
+        return header.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in (".jpg", ".jpeg"):
+        return header.startswith(b"\xff\xd8\xff")
+    return False
+
+
+def _infer_slot_id(file_name: str, scheme_metadata: SchemeMetadata) -> Optional[str]:
+    stem = Path(file_name).stem.lower()
+    for slot in scheme_metadata.slots:
+        if slot.slot_id.lower() == stem:
+            return slot.slot_id
+    dt = _STEM_TO_DOC_TYPE.get(stem)
+    if dt is not None:
+        for slot in scheme_metadata.slots:
+            if slot.supported_doc_type == dt.value:
+                return slot.slot_id
+    return None
+
+
+def _sync_slot_bindings_from_audit(rec: _SessionRecord, audit_res: Any) -> None:
+    active_by_name = {
+        doc.stored_name: doc
+        for doc in rec.state.documents
+        if doc.state == DocumentLifecycleState.ACTIVE
+    }
+    for slot_status in getattr(audit_res, "slot_statuses", []) or []:
+        assigned = getattr(slot_status, "assigned_document", None)
+        if assigned and assigned in active_by_name:
+            doc = active_by_name[assigned]
+            if doc.slot_id is None:
+                doc.slot_id = slot_status.slot_id
+
+
+def _refresh_staged_documents(rec: _SessionRecord) -> None:
+    rec.state.staged_documents = [
+        doc.stored_name
+        for doc in rec.state.documents
+        if doc.state == DocumentLifecycleState.ACTIVE
+    ]
+
+
 class ApplicantWorkflowManager:
     """In-memory, workspace-backed manager for isolated applicant workflow sessions."""
 
@@ -215,7 +314,11 @@ class ApplicantWorkflowManager:
         rec.state.scheme_metadata = meta
         rec.state.slot_statuses = []
         rec.state.audit_result = None
+        rec.state.audit_stale = False
         rec.state.last_error = None
+        for doc in rec.state.documents:
+            if doc.state == DocumentLifecycleState.ACTIVE:
+                doc.slot_id = _infer_slot_id(doc.file_name, meta)
         rec.state.stage = (
             WorkflowStage.READY_FOR_VALIDATION
             if rec.state.staged_documents
@@ -255,12 +358,40 @@ class ApplicantWorkflowManager:
 
             dest = rec.workspace_dir / p.name
             shutil.copy2(p, dest)
-            if p.name not in rec.state.staged_documents:
-                rec.state.staged_documents.append(p.name)
+            existing_active = next(
+                (
+                    d
+                    for d in rec.state.documents
+                    if d.state == DocumentLifecycleState.ACTIVE and d.stored_name == p.name
+                ),
+                None,
+            )
+            now_iso = datetime.now(timezone.utc).isoformat()
+            file_hash = _compute_sha256(dest)
+            if existing_active is None:
+                rec.state.documents.append(
+                    DocumentVersionRecord(
+                        doc_id=f"doc-{uuid.uuid4().hex[:12]}",
+                        file_name=p.name,
+                        stored_name=p.name,
+                        slot_id=_infer_slot_id(p.name, rec.state.scheme_metadata),
+                        version=1,
+                        state=DocumentLifecycleState.ACTIVE,
+                        sha256=file_hash,
+                        size_bytes=size,
+                        staged_at=now_iso,
+                    )
+                )
+            else:
+                existing_active.sha256 = file_hash
+                existing_active.size_bytes = size
+                existing_active.staged_at = now_iso
             accepted.append(p.name)
 
+        _refresh_staged_documents(rec)
         rec.state.audit_result = None
         rec.state.slot_statuses = []
+        rec.state.audit_stale = False
         if rec.state.staged_documents:
             rec.state.stage = WorkflowStage.READY_FOR_VALIDATION
             rec.state.last_error = None if not rejected else "; ".join(f"{r.file_name}: {r.reason}" for r in rejected)
@@ -300,6 +431,7 @@ class ApplicantWorkflowManager:
             raise
 
         rec.state.slot_statuses = list(audit_res.slot_statuses)
+        _sync_slot_bindings_from_audit(rec, audit_res)
         needs_review = any(s.needs_review or s.action_required for s in audit_res.slot_statuses)
         rec.state.stage = WorkflowStage.REVIEW_REQUIRED if needs_review else WorkflowStage.VALIDATED
         rec.state.last_error = None
@@ -316,6 +448,9 @@ class ApplicantWorkflowManager:
         try:
             audit_res, _ = self._run_pipeline(rec)
         except Exception as exc:
+            rec.state.audit_result = None
+            rec.state.slot_statuses = []
+            rec.state.audit_stale = True
             rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
             rec.state.last_error = str(exc)
             raise
@@ -323,6 +458,197 @@ class ApplicantWorkflowManager:
         public_dict = redact_audit_result_dict(audit_res.to_public_dict(canonical=True))
         rec.state.audit_result = public_dict
         rec.state.slot_statuses = list(audit_res.slot_statuses)
+        rec.state.audit_stale = False
+        _sync_slot_bindings_from_audit(rec, audit_res)
+        has_review = audit_res.overall_status != Readiness.NO_ISSUES_FOUND or any(
+            f.resolved_status in (Status.REVIEW, Status.FAIL, Status.MISSING)
+            for f in audit_res.findings
+        )
+        rec.state.stage = WorkflowStage.REVIEW_REQUIRED if has_review else WorkflowStage.RESULTS_AVAILABLE
+        rec.state.last_error = None
+        return rec.state.model_copy(deep=True)
+
+    def replace_document(
+        self,
+        app_id: str,
+        new_file_path: str,
+        target_doc_id: Optional[str] = None,
+        slot_id: Optional[str] = None,
+        reaudit: bool = True,
+        allowed_source_root: Optional[Path] = None,
+    ) -> ApplicantSessionState:
+        """Replace an active document with a new version, preserve history, and optionally re-audit."""
+        rec = self._require_session(app_id)
+        if not target_doc_id and not slot_id:
+            raise ValueError("Either target_doc_id or slot_id must be provided.")
+
+        valid_slot_ids = {s.slot_id for s in rec.state.scheme_metadata.slots}
+        if slot_id is not None and slot_id not in valid_slot_ids:
+            raise ValueError(f"Unknown slot_id '{slot_id}' for scheme '{rec.state.scheme_id}'.")
+
+        target_doc: Optional[DocumentVersionRecord] = None
+        if target_doc_id is not None:
+            matched = next((d for d in rec.state.documents if d.doc_id == target_doc_id), None)
+            if matched is None:
+                raise ValueError(f"Document '{target_doc_id}' not found in application '{app_id}'.")
+            if matched.state != DocumentLifecycleState.ACTIVE:
+                raise ValueError(
+                    f"Document '{target_doc_id}' is already superseded and cannot be replaced."
+                )
+            if slot_id is not None and matched.slot_id is not None and matched.slot_id != slot_id:
+                raise ValueError(
+                    f"Document '{target_doc_id}' belongs to slot '{matched.slot_id}', not '{slot_id}'."
+                )
+            target_doc = matched
+        else:
+            candidates = [
+                d
+                for d in rec.state.documents
+                if d.state == DocumentLifecycleState.ACTIVE and d.slot_id == slot_id
+            ]
+            if not candidates:
+                raise ValueError(f"No active document is assigned to slot '{slot_id}'.")
+            if len(candidates) > 1:
+                raise ValueError(
+                    f"Multiple active documents exist in slot '{slot_id}'; specify target_doc_id."
+                )
+            target_doc = candidates[0]
+
+        if not isinstance(new_file_path, str) or not new_file_path.strip():
+            raise ValueError("A replacement file path is required.")
+
+        raw_path = Path(new_file_path)
+        if allowed_source_root is not None:
+            root = Path(allowed_source_root).resolve(strict=True)
+            resolved_src = raw_path.resolve(strict=True)
+            if resolved_src == root or not resolved_src.is_file() or not resolved_src.is_relative_to(root):
+                raise ValueError("Replacement file is outside the managed workspace.")
+        else:
+            if not raw_path.is_file():
+                raise ValueError(f"Replacement file does not exist: '{new_file_path}'.")
+            resolved_src = raw_path.resolve(strict=True)
+
+        if resolved_src.suffix.lower() not in _SUPPORTED_EXTENSIONS:
+            raise ValueError(
+                f"Unsupported file format '{resolved_src.suffix}'. Supported: PDF, PNG, JPG."
+            )
+        size = resolved_src.stat().st_size
+        if size == 0:
+            raise ValueError("Replacement file is empty (0 bytes).")
+        if size > _MAX_FILE_BYTES:
+            raise ValueError("Replacement file exceeds 50MB limit.")
+        if not _has_valid_file_signature(resolved_src):
+            raise ValueError(
+                f"Replacement file '{resolved_src.name}' failed file-signature validation."
+            )
+
+        staging_dir = rec.workspace_dir / ".staging"
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        temp_staged = staging_dir / f"{uuid.uuid4().hex}_{resolved_src.name}"
+
+        new_doc_id = f"doc-{uuid.uuid4().hex[:12]}"
+        other_active_names = {
+            d.stored_name
+            for d in rec.state.documents
+            if d.state == DocumentLifecycleState.ACTIVE and d.doc_id != target_doc.doc_id
+        }
+        new_stored_name = (
+            resolved_src.name
+            if resolved_src.name not in other_active_names
+            else f"{new_doc_id}_{resolved_src.name}"
+        )
+
+        superseded_dir = rec.workspace_dir / ".superseded"
+        superseded_dir.mkdir(parents=True, exist_ok=True)
+        old_active_path = rec.workspace_dir / target_doc.stored_name
+        archived_rel = f".superseded/{target_doc.doc_id}_{target_doc.file_name}"
+        archived_abs = rec.workspace_dir / archived_rel
+        new_active_path = rec.workspace_dir / new_stored_name
+
+        try:
+            shutil.copy2(resolved_src, temp_staged)
+            file_hash = _compute_sha256(temp_staged)
+
+            moved_old = False
+            try:
+                if old_active_path.exists():
+                    shutil.move(str(old_active_path), str(archived_abs))
+                    moved_old = True
+                shutil.move(str(temp_staged), str(new_active_path))
+            except Exception:
+                if moved_old and archived_abs.exists() and not old_active_path.exists():
+                    shutil.move(str(archived_abs), str(old_active_path))
+                raise
+        finally:
+            if temp_staged.exists():
+                temp_staged.unlink(missing_ok=True)
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        effective_slot_id = (
+            slot_id
+            or target_doc.slot_id
+            or _infer_slot_id(resolved_src.name, rec.state.scheme_metadata)
+        )
+
+        target_doc.state = DocumentLifecycleState.SUPERSEDED
+        target_doc.superseded_at = now_iso
+        target_doc.replaced_by_doc_id = new_doc_id
+        target_doc.archived_path = archived_rel
+
+        new_doc = DocumentVersionRecord(
+            doc_id=new_doc_id,
+            file_name=resolved_src.name,
+            stored_name=new_stored_name,
+            slot_id=effective_slot_id,
+            version=target_doc.version + 1,
+            state=DocumentLifecycleState.ACTIVE,
+            sha256=file_hash,
+            size_bytes=size,
+            staged_at=now_iso,
+            replaces_doc_id=target_doc.doc_id,
+        )
+        rec.state.documents.append(new_doc)
+        _refresh_staged_documents(rec)
+
+        # Invalidate stale audit & slot results immediately upon replacement
+        rec.state.audit_result = None
+        rec.state.slot_statuses = []
+        rec.state.audit_stale = True
+        rec.state.last_error = None
+        rec.state.stage = WorkflowStage.READY_FOR_VALIDATION
+
+        event = ReplacementEvent(
+            event_id=f"rep-{uuid.uuid4().hex[:12]}",
+            slot_id=effective_slot_id,
+            replaced_doc_id=target_doc.doc_id,
+            replacement_doc_id=new_doc.doc_id,
+            replaced_file_name=target_doc.file_name,
+            replacement_file_name=new_doc.file_name,
+            timestamp=now_iso,
+            reaudited=False,
+        )
+        rec.state.replacement_history.append(event)
+
+        if not reaudit:
+            return rec.state.model_copy(deep=True)
+
+        rec.state.stage = WorkflowStage.EXECUTING_SCHEME
+        try:
+            audit_res, _ = self._run_pipeline(rec)
+        except Exception as exc:
+            rec.state.audit_result = None
+            rec.state.slot_statuses = []
+            rec.state.audit_stale = True
+            rec.state.stage = WorkflowStage.RECOVERABLE_ERROR
+            rec.state.last_error = str(exc)
+            raise
+
+        public_dict = redact_audit_result_dict(audit_res.to_public_dict(canonical=True))
+        rec.state.audit_result = public_dict
+        rec.state.slot_statuses = list(audit_res.slot_statuses)
+        rec.state.audit_stale = False
+        event.reaudited = True
+        _sync_slot_bindings_from_audit(rec, audit_res)
         has_review = audit_res.overall_status != Readiness.NO_ISSUES_FOUND or any(
             f.resolved_status in (Status.REVIEW, Status.FAIL, Status.MISSING)
             for f in audit_res.findings

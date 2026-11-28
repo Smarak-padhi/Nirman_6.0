@@ -101,6 +101,13 @@ class SlotState(str, Enum):
     UNSUPPORTED = "UNSUPPORTED"
 
 
+class DocumentLifecycleState(str, Enum):
+    """Lifecycle state for versioned applicant documents in a session."""
+
+    ACTIVE = "ACTIVE"
+    SUPERSEDED = "SUPERSEDED"
+
+
 class ExitCode(IntEnum):
     NO_ISSUES = 0
     NEEDS_CHECKS = 1
