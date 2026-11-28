@@ -10,7 +10,9 @@ import type { ApplicantSessionState, WorkflowUploadResponse } from "../src/share
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-test("A6 Complete 6-Step Applicant Workflow E2E (Desktop -> Sidecar -> Python) and SESSION_EXPIRED on Restart", async () => {
+// Connected WorkspaceManager -> SidecarManager -> Python sidecar -> ApplicantWorkflowManager -> PackExecutionEngine
+// integration test. Invokes SidecarManager directly (does not execute React renderer, preload API, or Electron ipcMain).
+test("A6 Connected Workflow Integration (WorkspaceManager -> SidecarManager -> Python Sidecar -> ApplicantWorkflowManager) and SESSION_EXPIRED on Restart", async () => {
   const repoRoot = path.resolve(__dirname, "../../..");
   const synthPacketDir = path.join(repoRoot, "synthetic_data", "pkt_01_clean");
   const testAsOf = "2026-11-16";
