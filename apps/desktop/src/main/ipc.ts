@@ -1,17 +1,18 @@
 import { BrowserWindow, dialog, ipcMain, IpcMainInvokeEvent } from "electron";
 import fs from "node:fs/promises";
-import type {
-  AuditProgress,
-  AuditStatusResponse,
-  ClearSessionResult,
-  CreatePacketOptions,
-  DiagnosticReport,
-  DocumentDescriptor,
-  EngineHealth,
-  ExportReportOptions,
-  ExportReportResult,
-  PacketDescriptor,
-  RedactedAuditResult
+import {
+  assertRedactedAuditResult,
+  type AuditProgress,
+  type AuditStatusResponse,
+  type ClearSessionResult,
+  type CreatePacketOptions,
+  type DiagnosticReport,
+  type DocumentDescriptor,
+  type EngineHealth,
+  type ExportReportOptions,
+  type ExportReportResult,
+  type PacketDescriptor,
+  type RedactedAuditResult
 } from "../shared/types.ts";
 import { validateIpcSender } from "./security.ts";
 import { SidecarManager } from "./sidecar.ts";
@@ -383,13 +384,16 @@ export class IpcHandlerRegistry {
       async (event, options: unknown): Promise<ExportReportResult> => {
         this.validateSender(event);
 
-        if (!options || typeof options !== "object") {
+        if (!options || typeof options !== "object" || Array.isArray(options)) {
           throw new Error("Invalid export options.");
         }
 
         const { packetId, format } = options as ExportReportOptions;
-        if (typeof packetId !== "string") {
+        if (typeof packetId !== "string" || !packetId.trim()) {
           throw new Error("Invalid packetId.");
+        }
+        if (format !== "json" && format !== "markdown") {
+          throw new Error("Invalid export format. Expected 'json' or 'markdown'.");
         }
 
         const statusResponse = this.auditResults.get(packetId);
@@ -397,7 +401,7 @@ export class IpcHandlerRegistry {
           throw new Error("No completed audit result available to export.");
         }
 
-        const result: RedactedAuditResult = statusResponse.result;
+        const result: RedactedAuditResult = assertRedactedAuditResult(statusResponse.result);
         const extension = format === "markdown" ? "md" : "json";
 
         const focusedWindow = BrowserWindow.getFocusedWindow();

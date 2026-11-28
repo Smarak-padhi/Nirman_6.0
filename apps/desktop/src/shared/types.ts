@@ -99,6 +99,7 @@ export interface EvidenceProvenanceDTO {
   extracted_field: string;
   extraction_method: string;
   ocr_confidence: number | null;
+  ocr_lang?: string;
 }
 
 export interface NormalizedEvidenceItem {
@@ -123,11 +124,35 @@ export interface NormalizedEvidenceItem {
   statutoryReference?: string;
 }
 
+export type Readiness = "NOT_READY" | "NEEDS_CHECKS" | "NO_ISSUES_FOUND";
+
+export type FindingStatus =
+  | "FAIL"
+  | "WARN"
+  | "REVIEW"
+  | "PASS"
+  | "MISSING"
+  | "NOT_APPLICABLE"
+  | "MANUAL_REVIEW";
+
+export type FindingSeverity =
+  | "FATAL"
+  | "CRITICAL"
+  | "MAJOR"
+  | "REVIEW"
+  | "WARNING"
+  | "INFO";
+
+export interface DemoSnapshotDisclaimer {
+  title: string;
+  body: string;
+}
+
 export interface RedactedFinding {
   rule_id: string;
   rule_name: string;
-  status: "PASS" | "FAIL" | "WARN" | "MANUAL_REVIEW" | "MISSING" | string;
-  severity: string;
+  status: FindingStatus;
+  severity: FindingSeverity;
   penalty: number;
   field: string;
   documents_involved: string[];
@@ -137,13 +162,6 @@ export interface RedactedFinding {
   statutory_reference?: string;
   reason_code?: string;
   match_grade?: string;
-  evidence_details?: Array<{
-    field?: string;
-    document_type?: string;
-    page_number?: number | null;
-    bounding_box?: [number, number, number, number];
-    evidence_state?: string;
-  }>;
 }
 
 export interface DocumentFieldSummary {
@@ -190,14 +208,94 @@ export interface RedactedAuditResult {
   packet_id: string;
   scheme_name: string;
   readiness_score: number;
-  overall_status: string;
+  overall_status: Readiness;
+  readiness?: Readiness;
   findings: RedactedFinding[];
   summary_counts: Record<string, number>;
   execution_time_ms?: number;
   timestamp?: string;
   as_of?: string;
-  documents?: ExtractedDocumentSummary[];
+  demo_snapshot_disclaimer?: DemoSnapshotDisclaimer;
   slot_statuses?: SlotStatusSummary[];
+}
+
+const VALID_READINESS = new Set<string>(["NOT_READY", "NEEDS_CHECKS", "NO_ISSUES_FOUND"]);
+const VALID_FINDING_STATUSES = new Set<string>([
+  "FAIL",
+  "WARN",
+  "REVIEW",
+  "PASS",
+  "MISSING",
+  "NOT_APPLICABLE",
+  "MANUAL_REVIEW"
+]);
+
+export function isRedactedAuditResult(value: unknown): value is RedactedAuditResult {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  if (
+    typeof obj.packet_id !== "string" ||
+    typeof obj.scheme_name !== "string" ||
+    typeof obj.readiness_score !== "number" ||
+    !Number.isFinite(obj.readiness_score) ||
+    typeof obj.overall_status !== "string" ||
+    !VALID_READINESS.has(obj.overall_status) ||
+    !Array.isArray(obj.findings) ||
+    !obj.summary_counts ||
+    typeof obj.summary_counts !== "object" ||
+    Array.isArray(obj.summary_counts)
+  ) {
+    return false;
+  }
+  if (obj.readiness !== undefined && (typeof obj.readiness !== "string" || !VALID_READINESS.has(obj.readiness))) {
+    return false;
+  }
+  for (const f of obj.findings) {
+    if (!f || typeof f !== "object" || Array.isArray(f)) {
+      return false;
+    }
+    const finding = f as Record<string, unknown>;
+    if (
+      typeof finding.rule_id !== "string" ||
+      typeof finding.rule_name !== "string" ||
+      typeof finding.status !== "string" ||
+      !VALID_FINDING_STATUSES.has(finding.status) ||
+      typeof finding.severity !== "string" ||
+      typeof finding.penalty !== "number" ||
+      typeof finding.field !== "string" ||
+      !Array.isArray(finding.documents_involved)
+    ) {
+      return false;
+    }
+    if (finding.evidence !== undefined) {
+      if (!Array.isArray(finding.evidence)) {
+        return false;
+      }
+      for (const ev of finding.evidence) {
+        if (!ev || typeof ev !== "object" || Array.isArray(ev)) {
+          return false;
+        }
+        const evObj = ev as Record<string, unknown>;
+        if (
+          typeof evObj.raw_snippet === "string" &&
+          evObj.raw_snippet.length > 0 &&
+          evObj.raw_snippet !== "[REDACTED EVIDENCE SNIPPET]"
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+export function assertRedactedAuditResult(value: unknown): RedactedAuditResult {
+  if (!isRedactedAuditResult(value)) {
+    throw new Error("Invalid or unredacted audit result payload received at desktop boundary.");
+  }
+  return value;
 }
 
 export interface AuditStatusResponse {

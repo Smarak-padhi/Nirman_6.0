@@ -270,6 +270,7 @@ test("A7 Connected Chain: Preload -> IPC -> WorkspaceManager -> SidecarManager -
   registry.registerAll();
 
   try {
+    await sidecar.getHealth();
     const startRes = await bridge.startApplication("generic.demo", "2026-11-13");
     const docIds: string[] = [];
     for (const fileName of (await fs.readdir(synthConflict)).sort()) {

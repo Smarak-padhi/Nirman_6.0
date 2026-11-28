@@ -5,11 +5,12 @@ import path from "node:path";
 import readline from "node:readline";
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
-import type {
-  AuditProgress,
-  AuditStatusResponse,
-  EngineHealth,
-  RedactedAuditResult
+import {
+  assertRedactedAuditResult,
+  type AuditProgress,
+  type AuditStatusResponse,
+  type EngineHealth,
+  type RedactedAuditResult
 } from "../shared/types.ts";
 
 // Electron Forge/Vite emits the main process as CommonJS (.cjs).
@@ -496,6 +497,10 @@ export class SidecarManager extends EventEmitter {
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to execute scheme.");
     }
+    const session = response.result.session as { audit_result?: unknown };
+    if (session.audit_result != null) {
+      assertRedactedAuditResult(session.audit_result);
+    }
     return response.result.session;
   }
 
@@ -522,6 +527,10 @@ export class SidecarManager extends EventEmitter {
     );
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to replace workflow document.");
+    }
+    const session = response.result.session as { audit_result?: unknown };
+    if (session.audit_result != null) {
+      assertRedactedAuditResult(session.audit_result);
     }
     return response.result.session;
   }
@@ -576,7 +585,7 @@ export class SidecarManager extends EventEmitter {
         };
       }
 
-      const auditData = response.result?.audit as RedactedAuditResult;
+      const auditData = assertRedactedAuditResult(response.result?.audit);
       return {
         jobId,
         packetId,
