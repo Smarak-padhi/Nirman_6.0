@@ -122,6 +122,9 @@ test("DocumentNav renders all 7 canonical slot states, optional ration_card, and
       state: "VALID",
       satisfied: true,
       assigned_document: "aadhaar.pdf",
+      detected_type: "AADHAAR",
+      duplicate_documents: [],
+      reason_code: null,
       reason: "Required document verified.",
       needs_review: false,
       action_required: false
@@ -134,6 +137,9 @@ test("DocumentNav renders all 7 canonical slot states, optional ration_card, and
       state: "OPTIONAL_ABSENT",
       satisfied: true,
       assigned_document: null,
+      detected_type: null,
+      duplicate_documents: [],
+      reason_code: null,
       reason: "Optional document not uploaded.",
       needs_review: false,
       action_required: false
@@ -146,6 +152,9 @@ test("DocumentNav renders all 7 canonical slot states, optional ration_card, and
       state: "MISSING",
       satisfied: false,
       assigned_document: null,
+      detected_type: null,
+      duplicate_documents: [],
+      reason_code: "DOC_ABSENT",
       reason: "Required income certificate missing.",
       needs_review: false,
       action_required: true
@@ -158,6 +167,9 @@ test("DocumentNav renders all 7 canonical slot states, optional ration_card, and
       state: "MISMATCHED",
       satisfied: false,
       assigned_document: "wrong_doc.pdf",
+      detected_type: "CASTE_CERT",
+      duplicate_documents: [],
+      reason_code: "WRONG_DOCUMENT_TYPE",
       reason: "Uploaded document classified as CASTE_CERT.",
       needs_review: true,
       action_required: true
@@ -170,6 +182,9 @@ test("DocumentNav renders all 7 canonical slot states, optional ration_card, and
       state: "UNCERTAIN",
       satisfied: false,
       assigned_document: "blurry_res.pdf",
+      detected_type: null,
+      duplicate_documents: [],
+      reason_code: "EVIDENCE_UNCERTAIN",
       reason: "Low classification confidence requires review.",
       needs_review: true,
       action_required: false
@@ -182,7 +197,9 @@ test("DocumentNav renders all 7 canonical slot states, optional ration_card, and
       state: "DUPLICATE",
       satisfied: false,
       assigned_document: "marksheet_1.pdf",
+      detected_type: "MARKSHEET",
       duplicate_documents: ["marksheet_1.pdf", "marksheet_2.pdf"],
+      reason_code: "DUPLICATE",
       reason: "Multiple documents uploaded for marksheet slot.",
       needs_review: true,
       action_required: true
@@ -195,6 +212,9 @@ test("DocumentNav renders all 7 canonical slot states, optional ration_card, and
       state: "UNSUPPORTED",
       satisfied: false,
       assigned_document: "misc.pdf",
+      detected_type: null,
+      duplicate_documents: [],
+      reason_code: "UNSUPPORTED",
       reason: "Document type unsupported by scheme.",
       needs_review: true,
       action_required: false

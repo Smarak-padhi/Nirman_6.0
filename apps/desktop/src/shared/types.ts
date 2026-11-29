@@ -199,10 +199,10 @@ export interface SlotStatusSummary {
   required: boolean;
   state: SlotState;
   satisfied: boolean;
-  assigned_document?: string | null;
-  detected_type?: string | null;
-  duplicate_documents?: string[];
-  reason_code?: string | null;
+  assigned_document: string | null;
+  detected_type: string | null;
+  duplicate_documents: string[];
+  reason_code: string | null;
   reason: string;
   needs_review: boolean;
   action_required: boolean;
@@ -253,8 +253,8 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
-function isNullableString(value: unknown): boolean {
-  return value === undefined || value === null || typeof value === "string";
+function isExplicitNullableString(value: unknown): boolean {
+  return value === null || typeof value === "string";
 }
 
 function isValidEvidenceProvenance(value: unknown): value is EvidenceProvenanceDTO {
@@ -317,13 +317,21 @@ function isValidSlotStatusSummary(value: unknown): value is SlotStatusSummary {
     return false;
   }
   if (
-    !isNullableString(value.assigned_document) ||
-    !isNullableString(value.detected_type) ||
-    !isNullableString(value.reason_code)
+    !Object.prototype.hasOwnProperty.call(value, "assigned_document") ||
+    !Object.prototype.hasOwnProperty.call(value, "detected_type") ||
+    !Object.prototype.hasOwnProperty.call(value, "duplicate_documents") ||
+    !Object.prototype.hasOwnProperty.call(value, "reason_code")
   ) {
     return false;
   }
-  if (value.duplicate_documents !== undefined && !isStringArray(value.duplicate_documents)) {
+  if (
+    !isExplicitNullableString(value.assigned_document) ||
+    !isExplicitNullableString(value.detected_type) ||
+    !isExplicitNullableString(value.reason_code)
+  ) {
+    return false;
+  }
+  if (!isStringArray(value.duplicate_documents)) {
     return false;
   }
   return true;
@@ -358,6 +366,9 @@ export function isRedactedAuditResult(value: unknown): value is RedactedAuditRes
     return false;
   }
 
+  if (Object.keys(value.summary_counts).length !== CANONICAL_STATUS_KEYS.length) {
+    return false;
+  }
   for (const key of CANONICAL_STATUS_KEYS) {
     const count = value.summary_counts[key];
     if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {

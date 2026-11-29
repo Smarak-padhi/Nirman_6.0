@@ -879,6 +879,10 @@ function App(): React.JSX.Element {
                     required: slot.required,
                     state: slot.required ? "MISSING" : "OPTIONAL_ABSENT",
                     satisfied: false,
+                    assigned_document: null,
+                    detected_type: null,
+                    duplicate_documents: [],
+                    reason_code: null,
                     reason: slot.required
                       ? "Required document pending upload/audit."
                       : "Optional document.",

@@ -12,13 +12,14 @@
 
 - `apps/desktop/src/shared/types.ts`
 - `apps/desktop/src/renderer/components/FindingPanel.tsx`
-- `apps/desktop/src/renderer/main.tsx` (unchanged behavior; consumes `RedactedAuditResult`)
 - `apps/desktop/src/main/ipc.ts`
 - `apps/desktop/src/shared/evidence.ts`
 - `apps/desktop/tests/a7_report_export_dto.test.ts`
 - `DEEPTIMAN_A7_PHASE3_DTO_HARDENING_REPORT.md`
 - `DEEPTIMAN_PROJECT_SCOPE.md`
 - `DEEPTIMAN_DOCUREADY_INTEGRATION_ASSESSMENT.md`
+
+*(Related integration file: `apps/desktop/src/renderer/main.tsx` consumes `RedactedAuditResult`; it was not modified in `8b7ff4d`.)*
 
 ---
 

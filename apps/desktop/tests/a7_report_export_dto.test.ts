@@ -261,6 +261,97 @@ test("DTO runtime guard explicitly rejects all 13 invalid/unredacted contract vi
   assert.strictEqual(isRedactedAuditResult(null), false);
 });
 
+test("SlotStatusSummary strict nullability, duplicate_documents, and SummaryCounts exactness", () => {
+  // Nullable slot fields accept explicit null and duplicate_documents accepts []
+  const withNulls = makeValidRedactedResult();
+  withNulls.slot_statuses = [
+    {
+      slot_id: "ration_card",
+      display_name: "Ration Card",
+      scheme_id: "odisha.subhadra",
+      required: false,
+      state: "OPTIONAL_ABSENT",
+      satisfied: true,
+      assigned_document: null,
+      detected_type: null,
+      duplicate_documents: [],
+      reason_code: null,
+      reason: "Optional document absent.",
+      needs_review: false,
+      action_required: false
+    }
+  ];
+  assert.strictEqual(isRedactedAuditResult(withNulls), true);
+
+  // Each nullable slot field rejects omission
+  for (const field of ["assigned_document", "detected_type", "reason_code", "duplicate_documents"] as const) {
+    const omitted = makeValidRedactedResult() as unknown as Record<string, unknown>;
+    const slot = { ...((omitted.slot_statuses as Array<Record<string, unknown>>)[0]) };
+    delete slot[field];
+    omitted.slot_statuses = [slot];
+    assert.strictEqual(isRedactedAuditResult(omitted), false, `Slot omitting ${field} must be rejected`);
+  }
+
+  // summary_counts rejects unexpected extra keys
+  const extraKey = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  extraKey.summary_counts = {
+    ...(extraKey.summary_counts as Record<string, unknown>),
+    MANUAL_REVIEW: 0
+  };
+  assert.strictEqual(isRedactedAuditResult(extraKey), false);
+});
+
+test("SidecarManager.getWorkflowSession validates non-null audit_result and preserves null audit_result", async () => {
+  const manager = new SidecarManager(os.tmpdir(), "nonexistent.py");
+  const validAudit = makeValidRedactedResult();
+
+  let mockSession: unknown = {
+    app_id: "app-1234567890ab",
+    scheme_id: "generic.demo",
+    as_of: "2026-11-29",
+    stage: "RESULTS_AVAILABLE",
+    staged_documents: [],
+    slot_statuses: [],
+    audit_result: validAudit
+  };
+
+  (manager as unknown as { sendRequest: (m: string, p: unknown) => Promise<unknown> }).sendRequest = async () => ({
+    protocol: 1,
+    id: "test-1",
+    ok: true,
+    result: { session: mockSession }
+  });
+
+  // 1. Valid redacted audit_result passes
+  const resValid = (await manager.getWorkflowSession("app-1234567890ab")) as { audit_result: unknown };
+  assert.deepStrictEqual(resValid.audit_result, validAudit);
+
+  // 2. Null audit_result preserved
+  mockSession = {
+    app_id: "app-1234567890ab",
+    scheme_id: "generic.demo",
+    as_of: "2026-11-29",
+    stage: "SCHEME_SELECTED",
+    staged_documents: [],
+    slot_statuses: [],
+    audit_result: null
+  };
+  const resNull = (await manager.getWorkflowSession("app-1234567890ab")) as { audit_result: unknown };
+  assert.strictEqual(resNull.audit_result, null);
+
+  // 3. Unredacted audit_result rejected
+  const unredacted = makeValidRedactedResult();
+  unredacted.findings[0].evidence[0].raw_snippet = "UNREDACTED SECRET";
+  mockSession = {
+    app_id: "app-1234567890ab",
+    audit_result: unredacted
+  };
+  await assert.rejects(
+    () => manager.getWorkflowSession("app-1234567890ab"),
+    /Invalid or unredacted audit result payload/
+  );
+});
+
 test("Desktop report:export validates format, missing results, cancellation, sender, and exports JSON & Markdown safely", async () => {
   const tmpWs = await fs.mkdtemp(path.join(os.tmpdir(), "docuready-a7-export-"));
   const workspace = new WorkspaceManager(tmpWs);

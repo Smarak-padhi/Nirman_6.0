@@ -440,6 +440,17 @@ export class SidecarManager extends EventEmitter {
     return Array.isArray(response.result?.schemes) ? response.result.schemes : [];
   }
 
+  private validateWorkflowSession(session: unknown): unknown {
+    if (!session || typeof session !== "object" || Array.isArray(session)) {
+      throw new Error("Invalid workflow session payload received from sidecar.");
+    }
+    const auditResult = (session as { audit_result?: unknown }).audit_result;
+    if (auditResult !== undefined && auditResult !== null) {
+      assertRedactedAuditResult(auditResult);
+    }
+    return session;
+  }
+
   public async startApplication(schemeId: string, asOf?: string): Promise<unknown> {
     const response = await this.sendRequest(
       "workflow_start",
@@ -449,7 +460,7 @@ export class SidecarManager extends EventEmitter {
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to start application.");
     }
-    return response.result.session;
+    return this.validateWorkflowSession(response.result.session);
   }
 
   public async selectScheme(appId: string, schemeId: string): Promise<unknown> {
@@ -461,7 +472,7 @@ export class SidecarManager extends EventEmitter {
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to select scheme.");
     }
-    return response.result.session;
+    return this.validateWorkflowSession(response.result.session);
   }
 
   public async addWorkflowDocuments(appId: string, filePaths: string[]): Promise<unknown> {
@@ -473,6 +484,7 @@ export class SidecarManager extends EventEmitter {
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to add workflow documents.");
     }
+    this.validateWorkflowSession(response.result.session);
     return response.result;
   }
 
@@ -485,7 +497,7 @@ export class SidecarManager extends EventEmitter {
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to validate workflow documents.");
     }
-    return response.result.session;
+    return this.validateWorkflowSession(response.result.session);
   }
 
   public async executeWorkflowScheme(appId: string): Promise<unknown> {
@@ -497,11 +509,7 @@ export class SidecarManager extends EventEmitter {
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to execute scheme.");
     }
-    const session = response.result.session as { audit_result?: unknown };
-    if (session.audit_result != null) {
-      assertRedactedAuditResult(session.audit_result);
-    }
-    return response.result.session;
+    return this.validateWorkflowSession(response.result.session);
   }
 
   public async replaceWorkflowDocument(
@@ -528,11 +536,7 @@ export class SidecarManager extends EventEmitter {
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to replace workflow document.");
     }
-    const session = response.result.session as { audit_result?: unknown };
-    if (session.audit_result != null) {
-      assertRedactedAuditResult(session.audit_result);
-    }
-    return response.result.session;
+    return this.validateWorkflowSession(response.result.session);
   }
 
   public async getWorkflowSession(appId: string): Promise<unknown> {
@@ -544,7 +548,7 @@ export class SidecarManager extends EventEmitter {
     if (!response.ok || !response.result?.session) {
       throw new Error(response.error?.message || "Failed to retrieve application session.");
     }
-    return response.result.session;
+    return this.validateWorkflowSession(response.result.session);
   }
 
   public async executeAudit(
