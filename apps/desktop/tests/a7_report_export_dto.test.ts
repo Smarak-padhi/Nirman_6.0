@@ -101,6 +101,7 @@ function makeValidRedactedResult(): RedactedAuditResult {
         documents_involved: ["AADHAAR"],
         message: "Masked '[REDACTED]'",
         remediation: "Confirm with applicant.",
+        statutory_reference: "Scheme Guidelines Section 2.1",
         reason_code: "CANNOT_CONFIRM",
         evidence: [
           {
@@ -117,23 +118,146 @@ function makeValidRedactedResult(): RedactedAuditResult {
         ]
       }
     ],
-    summary_counts: { REVIEW: 1 }
+    summary_counts: {
+      FAIL: 0,
+      WARN: 0,
+      REVIEW: 1,
+      PASS: 0,
+      MISSING: 0,
+      NOT_APPLICABLE: 0
+    }
   };
 }
 
-test("DTO runtime guard validates redacted payloads and rejects unredacted or malformed payloads", () => {
-  const valid = makeValidRedactedResult();
-  assert.strictEqual(isRedactedAuditResult(valid), true);
-  assert.strictEqual(assertRedactedAuditResult(valid), valid);
-  assert.strictEqual("documents" in valid, false);
+test("DTO runtime guard validates legitimate canonical, non-canonical, demo, slot, and empty-evidence payloads", () => {
+  // 1. Minimal valid canonical result (no timestamp, no execution_time_ms)
+  const canonical: RedactedAuditResult = {
+    packet_id: "pkt-canon-1",
+    scheme_name: "generic.demo",
+    readiness_score: 100,
+    overall_status: "NO_ISSUES_FOUND",
+    readiness: "NO_ISSUES_FOUND",
+    findings: [],
+    summary_counts: { FAIL: 0, WARN: 0, REVIEW: 0, PASS: 0, MISSING: 0, NOT_APPLICABLE: 0 }
+  };
+  assert.strictEqual(isRedactedAuditResult(canonical), true);
 
-  const unredacted = makeValidRedactedResult();
-  unredacted.findings[0].evidence![0].raw_snippet = "RAW PII 2345 6789 0123";
-  assert.strictEqual(isRedactedAuditResult(unredacted), false);
-  assert.throws(() => assertRedactedAuditResult(unredacted), /Invalid or unredacted/);
+  // 2. Non-canonical result with timestamp and execution_time_ms
+  const nonCanonical: RedactedAuditResult = {
+    ...canonical,
+    execution_time_ms: 14.2,
+    timestamp: "2026-11-29T05:00:00Z"
+  };
+  assert.strictEqual(isRedactedAuditResult(nonCanonical), true);
 
-  assert.strictEqual(isRedactedAuditResult({ ...valid, overall_status: "BOGUS" }), false);
-  assert.strictEqual(isRedactedAuditResult({ ...valid, findings: [{ ...valid.findings[0], status: "BOGUS" }] }), false);
+  // 3. Demo snapshot with disclaimer + 4. Valid slot statuses + 5. Empty evidence + 6. Empty raw_snippet
+  const withSlotsAndDemo = makeValidRedactedResult();
+  assert.strictEqual(isRedactedAuditResult(withSlotsAndDemo), true);
+  assert.strictEqual(assertRedactedAuditResult(withSlotsAndDemo), withSlotsAndDemo);
+  assert.strictEqual("documents" in withSlotsAndDemo, false);
+
+  const emptyEvidence: RedactedAuditResult = {
+    ...canonical,
+    overall_status: "NOT_READY",
+    readiness: "NOT_READY",
+    summary_counts: { FAIL: 1, WARN: 0, REVIEW: 0, PASS: 0, MISSING: 0, NOT_APPLICABLE: 0 },
+    findings: [
+      {
+        rule_id: "RULE-EMPTY-EV",
+        rule_name: "Empty Evidence",
+        status: "FAIL",
+        severity: "FATAL",
+        penalty: 35,
+        field: "DOC",
+        documents_involved: ["AADHAAR"],
+        message: "Missing",
+        remediation: "Upload",
+        statutory_reference: "Sec 1",
+        reason_code: "DOC_ABSENT",
+        evidence: []
+      }
+    ]
+  };
+  assert.strictEqual(isRedactedAuditResult(emptyEvidence), true);
+
+  const emptySnippet = makeValidRedactedResult();
+  emptySnippet.findings[0].evidence[0].raw_snippet = "";
+  assert.strictEqual(isRedactedAuditResult(emptySnippet), true);
+});
+
+test("DTO runtime guard explicitly rejects all 13 invalid/unredacted contract violations", () => {
+  // 1. MANUAL_REVIEW as public status
+  const r1 = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  (r1.findings as Array<Record<string, unknown>>)[0].status = "MANUAL_REVIEW";
+  assert.strictEqual(isRedactedAuditResult(r1), false);
+
+  // 2. MAJOR as finding severity
+  const r2 = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  (r2.findings as Array<Record<string, unknown>>)[0].severity = "MAJOR";
+  assert.strictEqual(isRedactedAuditResult(r2), false);
+
+  // 3. Arbitrary severity string
+  const r3 = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  (r3.findings as Array<Record<string, unknown>>)[0].severity = "HIGH";
+  assert.strictEqual(isRedactedAuditResult(r3), false);
+
+  // 4. Missing required readiness
+  const r4 = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  delete r4.readiness;
+  assert.strictEqual(isRedactedAuditResult(r4), false);
+
+  // 5. readiness inconsistent with overall_status
+  const r5 = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  r5.readiness = "NO_ISSUES_FOUND";
+  assert.strictEqual(isRedactedAuditResult(r5), false);
+
+  // 6. Missing or non-numeric summary_counts
+  const r6a = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  r6a.summary_counts = { REVIEW: 1 };
+  assert.strictEqual(isRedactedAuditResult(r6a), false);
+  const r6b = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  (r6b.summary_counts as Record<string, unknown>).FAIL = "0";
+  assert.strictEqual(isRedactedAuditResult(r6b), false);
+
+  // 7. Embedded documents property
+  const r7 = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  r7.documents = [];
+  assert.strictEqual(isRedactedAuditResult(r7), false);
+
+  // 8. Malformed evidence objects
+  const r8 = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  ((r8.findings as Array<Record<string, unknown>>)[0].evidence as Array<Record<string, unknown>>)[0].bounding_box = ["bad"];
+  assert.strictEqual(isRedactedAuditResult(r8), false);
+
+  // 9. Non-redacted evidence snippets
+  const r9 = makeValidRedactedResult();
+  r9.findings[0].evidence[0].raw_snippet = "RAW PII 2345 6789 0123";
+  assert.strictEqual(isRedactedAuditResult(r9), false);
+  assert.throws(() => assertRedactedAuditResult(r9), /Invalid or unredacted/);
+
+  // 10. Invalid slot status state
+  const r10 = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  (r10.slot_statuses as Array<Record<string, unknown>>)[0].state = "BOGUS_SLOT_STATE";
+  assert.strictEqual(isRedactedAuditResult(r10), false);
+
+  // 11. Malformed slot status fields (non-boolean required)
+  const r11 = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  (r11.slot_statuses as Array<Record<string, unknown>>)[0].required = 1;
+  assert.strictEqual(isRedactedAuditResult(r11), false);
+
+  // 12. Invalid nullable property types (assigned_document: 123, page_number: "1")
+  const r12a = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  (r12a.slot_statuses as Array<Record<string, unknown>>)[0].assigned_document = 123;
+  assert.strictEqual(isRedactedAuditResult(r12a), false);
+  const r12b = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  ((r12b.findings as Array<Record<string, unknown>>)[0].evidence as Array<Record<string, unknown>>)[0].page_number = "1";
+  assert.strictEqual(isRedactedAuditResult(r12b), false);
+
+  // 13. Invalid MatchGrade values
+  const r13 = makeValidRedactedResult() as unknown as Record<string, unknown>;
+  (r13.findings as Array<Record<string, unknown>>)[0].match_grade = "SOFT_TOKEN_SUBSET";
+  assert.strictEqual(isRedactedAuditResult(r13), false);
+
   assert.strictEqual(isRedactedAuditResult(null), false);
 });
 

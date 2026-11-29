@@ -528,7 +528,7 @@ export class IpcHandlerRegistry {
       let desc = "Evaluated requirement";
       if (k === "FAIL" || k === "MISSING") desc = "Critical defect or missing document requiring resolution";
       else if (k === "WARN") desc = "Warning or soft advisory requiring attention";
-      else if (k === "REVIEW" || k === "MANUAL_REVIEW") desc = "Clerical review item; automated engine conservatively abstained";
+      else if (k === "REVIEW") desc = "Clerical review item; automated engine conservatively abstained";
       else if (k === "PASS") desc = "Fully verified against statutory rules";
       lines.push(`| **${k}** | ${v} | ${desc} |`);
     }
@@ -542,7 +542,7 @@ export class IpcHandlerRegistry {
           ? "✅"
           : finding.status === "WARN"
           ? "⚠️"
-          : finding.status === "REVIEW" || finding.status === "MANUAL_REVIEW"
+          : finding.status === "REVIEW"
           ? "🔍"
           : "❌";
 

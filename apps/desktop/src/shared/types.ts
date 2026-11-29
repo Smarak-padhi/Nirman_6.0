@@ -94,7 +94,7 @@ export interface EvidenceProvenanceDTO {
   document_type: string;
   file_name: string;
   page_number: number | null;
-  bounding_box: [number, number, number, number] | null;
+  bounding_box: number[] | null;
   raw_snippet: string;
   extracted_field: string;
   extraction_method: string;
@@ -126,22 +126,26 @@ export interface NormalizedEvidenceItem {
 
 export type Readiness = "NOT_READY" | "NEEDS_CHECKS" | "NO_ISSUES_FOUND";
 
-export type FindingStatus =
+export type CanonicalFindingStatus =
   | "FAIL"
   | "WARN"
   | "REVIEW"
   | "PASS"
   | "MISSING"
-  | "NOT_APPLICABLE"
-  | "MANUAL_REVIEW";
+  | "NOT_APPLICABLE";
+
+export type FindingStatus = CanonicalFindingStatus;
 
 export type FindingSeverity =
   | "FATAL"
   | "CRITICAL"
-  | "MAJOR"
   | "REVIEW"
   | "WARNING"
   | "INFO";
+
+export type MatchGrade = "EXACT" | "COMPATIBLE" | "CONFLICT" | "AMBIGUOUS";
+
+export type SummaryCounts = Record<CanonicalFindingStatus, number>;
 
 export interface DemoSnapshotDisclaimer {
   title: string;
@@ -151,17 +155,17 @@ export interface DemoSnapshotDisclaimer {
 export interface RedactedFinding {
   rule_id: string;
   rule_name: string;
-  status: FindingStatus;
+  status: CanonicalFindingStatus;
   severity: FindingSeverity;
   penalty: number;
   field: string;
   documents_involved: string[];
-  message?: string;
-  evidence?: EvidenceProvenanceDTO[];
-  remediation?: string;
-  statutory_reference?: string;
-  reason_code?: string;
-  match_grade?: string;
+  message: string;
+  evidence: EvidenceProvenanceDTO[];
+  remediation: string;
+  statutory_reference: string;
+  reason_code: string;
+  match_grade?: MatchGrade;
 }
 
 export interface DocumentFieldSummary {
@@ -209,9 +213,9 @@ export interface RedactedAuditResult {
   scheme_name: string;
   readiness_score: number;
   overall_status: Readiness;
-  readiness?: Readiness;
+  readiness: Readiness;
   findings: RedactedFinding[];
-  summary_counts: Record<string, number>;
+  summary_counts: SummaryCounts;
   execution_time_ms?: number;
   timestamp?: string;
   as_of?: string;
@@ -220,74 +224,215 @@ export interface RedactedAuditResult {
 }
 
 const VALID_READINESS = new Set<string>(["NOT_READY", "NEEDS_CHECKS", "NO_ISSUES_FOUND"]);
-const VALID_FINDING_STATUSES = new Set<string>([
+const CANONICAL_STATUS_KEYS: CanonicalFindingStatus[] = [
   "FAIL",
   "WARN",
   "REVIEW",
   "PASS",
   "MISSING",
-  "NOT_APPLICABLE",
-  "MANUAL_REVIEW"
+  "NOT_APPLICABLE"
+];
+const VALID_FINDING_STATUSES = new Set<string>(CANONICAL_STATUS_KEYS);
+const VALID_SEVERITIES = new Set<string>(["FATAL", "CRITICAL", "REVIEW", "WARNING", "INFO"]);
+const VALID_MATCH_GRADES = new Set<string>(["EXACT", "COMPATIBLE", "CONFLICT", "AMBIGUOUS"]);
+const VALID_SLOT_STATES = new Set<string>([
+  "VALID",
+  "MISSING",
+  "OPTIONAL_ABSENT",
+  "MISMATCHED",
+  "UNCERTAIN",
+  "DUPLICATE",
+  "UNSUPPORTED"
 ]);
 
-export function isRedactedAuditResult(value: unknown): value is RedactedAuditResult {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function isNullableString(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function isValidEvidenceProvenance(value: unknown): value is EvidenceProvenanceDTO {
+  if (!isPlainObject(value)) {
     return false;
   }
-  const obj = value as Record<string, unknown>;
   if (
-    typeof obj.packet_id !== "string" ||
-    typeof obj.scheme_name !== "string" ||
-    typeof obj.readiness_score !== "number" ||
-    !Number.isFinite(obj.readiness_score) ||
-    typeof obj.overall_status !== "string" ||
-    !VALID_READINESS.has(obj.overall_status) ||
-    !Array.isArray(obj.findings) ||
-    !obj.summary_counts ||
-    typeof obj.summary_counts !== "object" ||
-    Array.isArray(obj.summary_counts)
+    typeof value.document_type !== "string" ||
+    typeof value.file_name !== "string" ||
+    typeof value.raw_snippet !== "string" ||
+    typeof value.extracted_field !== "string" ||
+    typeof value.extraction_method !== "string"
   ) {
     return false;
   }
-  if (obj.readiness !== undefined && (typeof obj.readiness !== "string" || !VALID_READINESS.has(obj.readiness))) {
+  if (value.raw_snippet.length > 0 && value.raw_snippet !== "[REDACTED EVIDENCE SNIPPET]") {
     return false;
   }
-  for (const f of obj.findings) {
-    if (!f || typeof f !== "object" || Array.isArray(f)) {
+  if (
+    value.page_number !== null &&
+    (typeof value.page_number !== "number" || !Number.isFinite(value.page_number))
+  ) {
+    return false;
+  }
+  if (
+    value.bounding_box !== null &&
+    (!Array.isArray(value.bounding_box) ||
+      !value.bounding_box.every((n) => typeof n === "number" && Number.isFinite(n)))
+  ) {
+    return false;
+  }
+  if (
+    value.ocr_confidence !== null &&
+    (typeof value.ocr_confidence !== "number" || !Number.isFinite(value.ocr_confidence))
+  ) {
+    return false;
+  }
+  if (value.ocr_lang !== undefined && typeof value.ocr_lang !== "string") {
+    return false;
+  }
+  return true;
+}
+
+function isValidSlotStatusSummary(value: unknown): value is SlotStatusSummary {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  if (
+    typeof value.slot_id !== "string" ||
+    typeof value.display_name !== "string" ||
+    typeof value.scheme_id !== "string" ||
+    typeof value.required !== "boolean" ||
+    typeof value.state !== "string" ||
+    !VALID_SLOT_STATES.has(value.state) ||
+    typeof value.satisfied !== "boolean" ||
+    typeof value.reason !== "string" ||
+    typeof value.needs_review !== "boolean" ||
+    typeof value.action_required !== "boolean"
+  ) {
+    return false;
+  }
+  if (
+    !isNullableString(value.assigned_document) ||
+    !isNullableString(value.detected_type) ||
+    !isNullableString(value.reason_code)
+  ) {
+    return false;
+  }
+  if (value.duplicate_documents !== undefined && !isStringArray(value.duplicate_documents)) {
+    return false;
+  }
+  return true;
+}
+
+export function isRedactedAuditResult(value: unknown): value is RedactedAuditResult {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  // Reject separate sidecar document summary collection or internal-only model fields
+  if (
+    Object.prototype.hasOwnProperty.call(value, "documents") ||
+    Object.prototype.hasOwnProperty.call(value, "pack_status") ||
+    Object.prototype.hasOwnProperty.call(value, "legacy_overall_status_snapshot") ||
+    Object.prototype.hasOwnProperty.call(value, "legacy_readiness_score_snapshot")
+  ) {
+    return false;
+  }
+  if (
+    typeof value.packet_id !== "string" ||
+    typeof value.scheme_name !== "string" ||
+    typeof value.readiness_score !== "number" ||
+    !Number.isFinite(value.readiness_score) ||
+    typeof value.overall_status !== "string" ||
+    !VALID_READINESS.has(value.overall_status) ||
+    typeof value.readiness !== "string" ||
+    !VALID_READINESS.has(value.readiness) ||
+    value.readiness !== value.overall_status ||
+    !Array.isArray(value.findings) ||
+    !isPlainObject(value.summary_counts)
+  ) {
+    return false;
+  }
+
+  for (const key of CANONICAL_STATUS_KEYS) {
+    const count = value.summary_counts[key];
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
       return false;
     }
-    const finding = f as Record<string, unknown>;
+  }
+
+  if (
+    value.execution_time_ms !== undefined &&
+    (typeof value.execution_time_ms !== "number" || !Number.isFinite(value.execution_time_ms))
+  ) {
+    return false;
+  }
+  if (value.timestamp !== undefined && typeof value.timestamp !== "string") {
+    return false;
+  }
+  if (value.as_of !== undefined && typeof value.as_of !== "string") {
+    return false;
+  }
+  if (value.demo_snapshot_disclaimer !== undefined) {
+    if (
+      !isPlainObject(value.demo_snapshot_disclaimer) ||
+      typeof value.demo_snapshot_disclaimer.title !== "string" ||
+      typeof value.demo_snapshot_disclaimer.body !== "string"
+    ) {
+      return false;
+    }
+  }
+  if (value.slot_statuses !== undefined) {
+    if (
+      !Array.isArray(value.slot_statuses) ||
+      !value.slot_statuses.every(isValidSlotStatusSummary)
+    ) {
+      return false;
+    }
+  }
+
+  for (const finding of value.findings) {
+    if (!isPlainObject(finding)) {
+      return false;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(finding, "legacy_status_snapshot") ||
+      Object.prototype.hasOwnProperty.call(finding, "legacy_penalty_snapshot")
+    ) {
+      return false;
+    }
     if (
       typeof finding.rule_id !== "string" ||
       typeof finding.rule_name !== "string" ||
       typeof finding.status !== "string" ||
       !VALID_FINDING_STATUSES.has(finding.status) ||
       typeof finding.severity !== "string" ||
+      !VALID_SEVERITIES.has(finding.severity) ||
       typeof finding.penalty !== "number" ||
+      !Number.isFinite(finding.penalty) ||
       typeof finding.field !== "string" ||
-      !Array.isArray(finding.documents_involved)
+      !isStringArray(finding.documents_involved) ||
+      typeof finding.message !== "string" ||
+      !Array.isArray(finding.evidence) ||
+      !finding.evidence.every(isValidEvidenceProvenance) ||
+      typeof finding.remediation !== "string" ||
+      typeof finding.statutory_reference !== "string" ||
+      typeof finding.reason_code !== "string"
     ) {
       return false;
     }
-    if (finding.evidence !== undefined) {
-      if (!Array.isArray(finding.evidence)) {
-        return false;
-      }
-      for (const ev of finding.evidence) {
-        if (!ev || typeof ev !== "object" || Array.isArray(ev)) {
-          return false;
-        }
-        const evObj = ev as Record<string, unknown>;
-        if (
-          typeof evObj.raw_snippet === "string" &&
-          evObj.raw_snippet.length > 0 &&
-          evObj.raw_snippet !== "[REDACTED EVIDENCE SNIPPET]"
-        ) {
-          return false;
-        }
-      }
+    if (
+      finding.match_grade !== undefined &&
+      (typeof finding.match_grade !== "string" || !VALID_MATCH_GRADES.has(finding.match_grade))
+    ) {
+      return false;
     }
   }
+
   return true;
 }
 

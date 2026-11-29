@@ -66,7 +66,7 @@ export const FindingPanel: React.FC<FindingPanelProps> = ({
     all: findings.length,
     fail: findings.filter((f) => f.status === "FAIL" || f.status === "MISSING").length,
     warn: findings.filter((f) => f.status === "WARN").length,
-    review: findings.filter((f) => f.status === "REVIEW" || f.status === "MANUAL_REVIEW").length,
+    review: findings.filter((f) => f.status === "REVIEW").length,
     pass: findings.filter((f) => f.status === "PASS").length
   };
 
@@ -170,7 +170,7 @@ export const FindingPanel: React.FC<FindingPanelProps> = ({
             );
 
             const pres = getStatusPresentation(finding.status);
-            const isReview = finding.status === "REVIEW" || finding.status === "MANUAL_REVIEW";
+            const isReview = finding.status === "REVIEW";
             const isMissing = finding.status === "MISSING" || finding.rule_id.startsWith("RULE-DOC");
 
             return (

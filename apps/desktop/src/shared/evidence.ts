@@ -106,8 +106,9 @@ export interface FindingFilterCriteria {
 }
 
 const SEVERITY_WEIGHTS: Record<string, number> = {
-  FATAL: 4,
-  MAJOR: 3,
+  FATAL: 5,
+  CRITICAL: 4,
+  REVIEW: 3,
   WARNING: 2,
   INFO: 1
 };
@@ -117,8 +118,8 @@ const STATUS_WEIGHTS: Record<string, number> = {
   MISSING: 4,
   WARN: 3,
   REVIEW: 2,
-  MANUAL_REVIEW: 2,
-  PASS: 1
+  PASS: 1,
+  NOT_APPLICABLE: 0
 };
 
 export function filterFindings(
@@ -135,7 +136,7 @@ export function filterFindings(
         return f.status === "FAIL" || f.status === "MISSING";
       }
       if (targetStatus === "REVIEW" || targetStatus === "MANUAL_REVIEW") {
-        return f.status === "REVIEW" || f.status === "MANUAL_REVIEW";
+        return f.status === "REVIEW";
       }
       return f.status.toUpperCase() === targetStatus;
     });
