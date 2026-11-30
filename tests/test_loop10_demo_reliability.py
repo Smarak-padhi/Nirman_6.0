@@ -64,6 +64,7 @@ def _run_audit(workspace_root: Path, packet_name: str, req_id: str) -> dict:
             "packet_dir": str(packet_dir),
             "packet_id": packet_name,
             "as_of": "2026-11-16",
+            "use_legacy_validator": True,
         },
     }
     stdout, stderr = proc.communicate(input=json.dumps(req) + "\n", timeout=30)
@@ -284,9 +285,6 @@ def test_release_deliverables_presence_and_integrity() -> None:
     app_exe = PACKAGE_DIR / "DocuReady.exe"
     app_asar = RESOURCES_DIR / "app.asar"
     sidecar_exe = PACKAGED_SIDECAR
-
-    if not app_exe.is_file() and os.environ.get("DOCUREADY_REQUIRE_RELEASE_ARTIFACTS") != "1":
-        pytest.skip(f"Packaged desktop release artifacts not built in this environment: {app_exe}")
 
     assert app_exe.is_file(), f"Missing DocuReady.exe: {app_exe}"
     assert app_asar.is_file(), f"Missing app.asar: {app_asar}"

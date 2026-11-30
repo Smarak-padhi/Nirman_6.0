@@ -38,6 +38,13 @@ DOC_TYPE_LABELS = {
     DocumentType.AADHAAR: "Aadhaar Card"
 }
 
+DEMO_SNAPSHOT_DISCLAIMER_TITLE = "DEMO SNAPSHOT — FY 2024–25 REFERENCE MATERIALS"
+DEMO_SNAPSHOT_DISCLAIMER_BODY = (
+    "This is a historical demonstration based on FY 2024–25 scheme materials. "
+    "It does not represent live application-intake status or determine current eligibility. "
+    "Application dates, availability and current requirements must be confirmed through the latest official Government notifications."
+)
+
 
 class FindingStatus(str, Enum):
     PASS = "PASS"        # Deterministic check passed
@@ -69,14 +76,6 @@ class EvidenceProvenance(BaseModel):
     extracted_field: str = ""
     extraction_method: str = "NATIVE_VECTOR"
     ocr_confidence: Optional[float] = None
-    ocr_lang: Optional[str] = None
-
-    @model_serializer(mode="wrap")
-    def _serialize_provenance(self, handler, info):
-        data = handler(self)
-        if isinstance(data, dict) and data.get("ocr_lang") is None:
-            data.pop("ocr_lang", None)
-        return data
 
 
 class ExtractedField(BaseModel):
@@ -102,6 +101,7 @@ class ExtractedDocument(BaseModel):
     doc_type: DocumentType
     file_path: str
     status: str = "VALID"  # VALID, UNREADABLE, MISSING, CORRUPTED
+    status_reason: Optional[str] = Field(default=None, exclude=True)
     fields: Dict[str, ExtractedField] = Field(default_factory=dict)
     raw_text: str = ""
     page_count: int = 1
@@ -110,7 +110,6 @@ class ExtractedDocument(BaseModel):
     expected_slot: Optional[DocumentType] = Field(default=None, exclude=True)
     detected_type: Optional[DocumentType] = Field(default=None, exclude=True)
     classification_details: Optional[Dict[str, Any]] = Field(default=None, exclude=True)
-    ocr_lang: Optional[str] = Field(default=None, exclude=True)
 
 
 class Finding(BaseModel):
@@ -186,32 +185,6 @@ class Finding(BaseModel):
         return self._raw_result
 
 
-DEMO_SNAPSHOT_DISCLAIMER_TITLE = "DEMO SNAPSHOT — FY 2024–25 REFERENCE MATERIALS"
-DEMO_SNAPSHOT_DISCLAIMER_BODY = (
-    "This is a historical demonstration based on FY 2024–25 scheme materials. "
-    "It does not represent live application-intake status or determine current eligibility. "
-    "Application dates, availability and current requirements must be confirmed through the latest official Government notifications."
-)
-
-
-class SlotStatusSummary(BaseModel):
-    """Canonical per-slot validation and classification summary."""
-
-    slot_id: str
-    display_name: str
-    scheme_id: str
-    required: bool
-    state: SlotState
-    satisfied: bool = False
-    assigned_document: Optional[str] = None
-    detected_type: Optional[str] = None
-    duplicate_documents: List[str] = Field(default_factory=list)
-    reason_code: Optional[str] = None
-    reason: str = ""
-    needs_review: bool = False
-    action_required: bool = False
-
-
 class AuditResult(BaseModel):
     packet_id: str
     scheme_name: str
@@ -223,7 +196,7 @@ class AuditResult(BaseModel):
     timestamp: str
     as_of: Optional[str] = Field(default=None, exclude=True)
     pack_status: Optional[str] = Field(default=None, exclude=True)
-    slot_statuses: List[SlotStatusSummary] = Field(default_factory=list, exclude=True)
+    slot_statuses: List["SlotStatusSummary"] = Field(default_factory=list, exclude=True)
 
     # Excluded from normal V2 models, emitted only by the serializer so the
     # immutable legacy_v0 baseline remains comparable.
@@ -295,8 +268,6 @@ class AuditResult(BaseModel):
         data["readiness"] = readiness.value
         data["readiness_score"] = self.readiness_score
         data["summary_counts"] = self.v2_summary_counts
-        if self.as_of is not None:
-            data["as_of"] = self.as_of
         if self.pack_status == "demo_snapshot":
             data["demo_snapshot_disclaimer"] = {
                 "title": DEMO_SNAPSHOT_DISCLAIMER_TITLE,
@@ -304,6 +275,8 @@ class AuditResult(BaseModel):
             }
         if self.slot_statuses:
             data["slot_statuses"] = [s.model_dump(mode="json") for s in self.slot_statuses]
+        if self.as_of is not None:
+            data["as_of"] = self.as_of
         for item, finding in zip(data.get("findings", []), self.findings):
             item["status"] = finding.resolved_status.value
             item["penalty"] = finding.penalty
@@ -318,3 +291,21 @@ class AuditResult(BaseModel):
     def to_canonical_dict(self) -> Dict[str, Any]:
         """Return a canonical dictionary projection for deterministic replay comparison."""
         return self.to_public_dict(canonical=True)
+
+
+class SlotStatusSummary(BaseModel):
+    """Canonical per-slot validation and classification summary."""
+
+    slot_id: str
+    display_name: str
+    scheme_id: str
+    required: bool
+    state: SlotState
+    satisfied: bool = False
+    assigned_document: Optional[str] = None
+    detected_type: Optional[str] = None
+    duplicate_documents: List[str] = Field(default_factory=list)
+    reason_code: Optional[str] = None
+    reason: str = ""
+    needs_review: bool = False
+    action_required: bool = False
